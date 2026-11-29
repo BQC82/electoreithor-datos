@@ -5,8 +5,7 @@ on:
     paths:
       - '.github/workflows/actualizar.yml'
   schedule:
-    - cron: '2/5 15-23 29,30 11 *'
-    - cron: '2/5 0-3 30 11 *'
+    - cron: '17 */2 * * *'
 permissions:
   contents: write
 concurrency:
@@ -14,69 +13,109 @@ concurrency:
   cancel-in-progress: false
 jobs:
   replica:
+    if: github.event_name != 'schedule' || (github.event.schedule == '17 */2 * * *')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
-      - name: Descargar y validar datos
+      - name: Descargar, validar y publicar
         shell: bash
         run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           python3 - <<'PY'
-          import json, pathlib, urllib.request, datetime, concurrent.futures, os
-          now = datetime.datetime.now(datetime.timezone.utc)
-          if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not (datetime.datetime(2026,11,29,15,tzinfo=datetime.timezone.utc) <= now < datetime.datetime(2026,11,30,4,tzinfo=datetime.timezone.utc)):
+          import json, pathlib, urllib.request, datetime, concurrent.futures, os, time, subprocess
+          UTC = datetime.timezone.utc
+          start = datetime.datetime(2026,11,29,15,tzinfo=UTC)
+          end = datetime.datetime(2026,11,30,4,tzinfo=UTC)
+          if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not start <= datetime.datetime.now(UTC) < end:
               print("Fuera de la jornada electoral; no se consulta la fuente.")
               raise SystemExit(0)
           base = "https://generales-directo.nachotronic.workers.dev/"
           provinces = ("15","27","32","36")
-          paths = ["secciones/15.json","provincia/15.json","resultados.json"] + [f"{kind}/{p}.json" for p in provinces[1:] for kind in ("secciones","provincia")]
+          paths = ["provincia/15.json","secciones/15.json","resultados.json"] + [f"{kind}/{p}.json" for p in provinces[1:] for kind in ("provincia","secciones")]
           root = pathlib.Path("datos")
           root.mkdir(exist_ok=True)
-          def fetch(path):
-              dest = root / path
+          def stamp(value):
               try:
-                  request = urllib.request.Request(base + path, headers={"User-Agent":"ElectoreiTHOR-mirror/1.0", "Accept":"application/json"})
-                  with urllib.request.urlopen(request, timeout=20) as response:
-                      raw = response.read(30*1024*1024+1)
-                  if len(raw)>30*1024*1024:
-                      raise ValueError("JSON demasiado grande")
-                  data = json.loads(raw)
+                  t = datetime.datetime.fromisoformat(value.replace("Z","+00:00"))
+                  return t if t.tzinfo else t.replace(tzinfo=UTC)
+              except (ValueError,TypeError,AttributeError):
+                  return None
+          def read(path):
+              return json.loads(path.read_bytes()) if path.exists() else None
+          def write(path,data):
+              path.parent.mkdir(parents=True,exist_ok=True)
+              tmp=path.with_suffix(".tmp")
+              tmp.write_text(json.dumps(data,ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8")
+              tmp.replace(path)
+          def compact(data):
+              mun=data.get("mun")
+              if not isinstance(mun,dict):
+                  if isinstance(data.get("tot"),dict):
+                      tot=data["tot"]
+                  elif data.get("retenido"):
+                      tot={"n":0,"ct":0,"ce":0,"v":0}
+                  else:
+                      raise ValueError("Sin filas municipales para calcular totales")
+              else:
+                  sums=[0,0,0]
+                  for a in mun.values():
+                      if not isinstance(a,list) or len(a)<3 or any(not isinstance(x,(int,float)) or isinstance(x,bool) or x<0 for x in a[:3]):
+                          raise ValueError("Fila municipal inválida")
+                      for i in range(3): sums[i]+=a[i]
+                  tot=dict(zip(("n","ct","ce","v"),(len(mun),*sums)))
+              return {**{k:data.get(k) for k in ("eleccion","actualizado","retenido","avances")},"tot":tot}
+          def fetch(path):
+              dest=root/path
+              try:
+                  req=urllib.request.Request(base+path,headers={"User-Agent":"ElectoreiTHOR-mirror/1.1","Accept":"application/json"})
+                  with urllib.request.urlopen(req,timeout=20) as response:
+                      raw=response.read(30*1024*1024+1)
+                  if len(raw)>30*1024*1024: raise ValueError("JSON demasiado grande")
+                  data=json.loads(raw)
                   if not isinstance(data,dict) or data.get("eleccion")!="2026_11":
                       raise ValueError("Elección incorrecta o JSON inválido")
-                  if not any(k in data for k in ("avances","avmun","mun","s","av","retenido")):
+                  if not any(k in data for k in ("avances","avmun","mun","s","av","tot")):
                       raise ValueError("Sin estructura electoral reconocida")
-                  if data.get("retenido") and now < datetime.datetime(2026,11,29,20,tzinfo=datetime.timezone.utc):
-                      raise ValueError("Fuente marca datos retenidos; no se republican")
-                  if dest.exists():
-                      old=json.loads(dest.read_bytes())
-                      def stamp(d):
-                          try:
-                              t=datetime.datetime.fromisoformat(d.get("actualizado","").replace("Z","+00:00"))
-                              return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
-                          except (ValueError,TypeError,AttributeError):
-                              return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
-                      if stamp(data)<stamp(old):
-                          raise ValueError("Dato anterior a la copia guardada")
+                  if path=="resultados.json": data=compact(data)
+                  old=read(dest)
+                  if old is not None:
+                      prev,cur=stamp(old.get("actualizado")),stamp(data.get("actualizado"))
+                      if prev and (not cur or cur<prev):
+                          raise ValueError("Dato anterior o sin fecha frente a la copia guardada")
                       if old==data:
-                          return path, {"ok":True,"cambio":False,"actualizado":data.get("actualizado")}
-                  dest.parent.mkdir(parents=True,exist_ok=True)
-                  dest.write_text(json.dumps(data,ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8")
-                  return path, {"ok":True,"cambio":True,"actualizado":data.get("actualizado")}
+                          return path,{"ok":True,"cambio":False,"actualizado":data.get("actualizado")}
+                  write(dest,data)
+                  return path,{"ok":True,"cambio":True,"actualizado":data.get("actualizado")}
               except Exception as e:
-                  print(f"{path}: {e}")
-                  return path, {"ok":False,"error":str(e),"copia_anterior":dest.exists()}
-          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-              result=dict(pool.map(fetch,paths))
-          estado={"comprobado":now.isoformat(),"fuente":"Ministerio del Interior a través de Mapa Electoral (Nacho G. del Álamo)","origen":base,"archivos":result}
-          (root/"estado.json").write_text(json.dumps(estado,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
-          print(json.dumps(estado,ensure_ascii=False,indent=2))
+                  print(f"{path}: {e}",flush=True)
+                  return path,{"ok":False,"error":str(e),"copia_anterior":dest.exists()}
+          def publish():
+              subprocess.run(["git","add","datos/"],check=True)
+              if subprocess.run(["git","diff","--cached","--quiet"]).returncode==0:
+                  return
+              subprocess.run(["git","commit","-m","Actualizar copia electoral"],check=True)
+              subprocess.run(["git","pull","--rebase","origin","main"],check=True)
+              subprocess.run(["git","push","origin","HEAD:main"],check=True)
+          deadline=time.monotonic()+340*60
+          while time.monotonic()<deadline and datetime.datetime.now(UTC)<end:
+              begin=time.monotonic()
+              now=datetime.datetime.now(UTC)
+              with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                  result=dict(pool.map(fetch,paths))
+              statepath=root/"estado.json"
+              oldstate=read(statepath) or {}
+              last=stamp(oldstate.get("comprobado"))
+              def stable(rows):
+                  return {k:{a:b for a,b in v.items() if a!="cambio"} for k,v in rows.items()}
+              changed=any(v.get("cambio") for v in result.values())
+              statuschange=stable(result)!=stable(oldstate.get("archivos",{}))
+              if changed or statuschange or not last or (now-last).total_seconds()>=900:
+                  estado={"comprobado":now.isoformat(),"fuente":"Ministerio del Interior a través de Mapa Electoral (Nacho G. del Álamo)","origen":base,"archivos":result}
+                  write(statepath,estado)
+              print(now.isoformat(),json.dumps(result,ensure_ascii=False),flush=True)
+              publish()
+              delay=min(180-(time.monotonic()-begin),deadline-time.monotonic(),(end-datetime.datetime.now(UTC)).total_seconds())
+              if delay>0: time.sleep(delay)
           PY
-      - name: Publicar copia
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add datos/
-          if ! git diff --cached --quiet; then
-            git commit -m "Actualizar copia electoral"
-            git push
-          fi
