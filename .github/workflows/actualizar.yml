@@ -13,11 +13,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   replica:
-    if: github.event_name != 'schedule' || (github.event.schedule == '17 */2 * * *')
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - name: Descargar, validar y publicar
         shell: bash
         run: |
