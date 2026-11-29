@@ -1,0 +1,82 @@
+name: Actualizar datos electorales
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/actualizar.yml'
+  schedule:
+    - cron: '2/5 15-23 29,30 11 *'
+    - cron: '2/5 0-3 30 11 *'
+permissions:
+  contents: write
+concurrency:
+  group: electoreithor-mirror
+  cancel-in-progress: false
+jobs:
+  replica:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descargar y validar datos
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, urllib.request, datetime, concurrent.futures, os
+          now = datetime.datetime.now(datetime.timezone.utc)
+          if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not (datetime.datetime(2026,11,29,15,tzinfo=datetime.timezone.utc) <= now < datetime.datetime(2026,11,30,4,tzinfo=datetime.timezone.utc)):
+              print("Fuera de la jornada electoral; no se consulta la fuente.")
+              raise SystemExit(0)
+          base = "https://generales-directo.nachotronic.workers.dev/"
+          provinces = ("15","27","32","36")
+          paths = ["secciones/15.json","provincia/15.json","resultados.json"] + [f"{kind}/{p}.json" for p in provinces[1:] for kind in ("secciones","provincia")]
+          root = pathlib.Path("datos")
+          root.mkdir(exist_ok=True)
+          def fetch(path):
+              dest = root / path
+              try:
+                  request = urllib.request.Request(base + path, headers={"User-Agent":"ElectoreiTHOR-mirror/1.0", "Accept":"application/json"})
+                  with urllib.request.urlopen(request, timeout=20) as response:
+                      raw = response.read(30*1024*1024+1)
+                  if len(raw)>30*1024*1024:
+                      raise ValueError("JSON demasiado grande")
+                  data = json.loads(raw)
+                  if not isinstance(data,dict) or data.get("eleccion")!="2026_11":
+                      raise ValueError("Elección incorrecta o JSON inválido")
+                  if not any(k in data for k in ("avances","avmun","mun","s","av","retenido")):
+                      raise ValueError("Sin estructura electoral reconocida")
+                  if data.get("retenido") and now < datetime.datetime(2026,11,29,20,tzinfo=datetime.timezone.utc):
+                      raise ValueError("Fuente marca datos retenidos; no se republican")
+                  if dest.exists():
+                      old=json.loads(dest.read_bytes())
+                      def stamp(d):
+                          try:
+                              t=datetime.datetime.fromisoformat(d.get("actualizado","").replace("Z","+00:00"))
+                              return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+                          except (ValueError,TypeError,AttributeError):
+                              return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+                      if stamp(data)<stamp(old):
+                          raise ValueError("Dato anterior a la copia guardada")
+                      if old==data:
+                          return path, {"ok":True,"cambio":False,"actualizado":data.get("actualizado")}
+                  dest.parent.mkdir(parents=True,exist_ok=True)
+                  dest.write_text(json.dumps(data,ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8")
+                  return path, {"ok":True,"cambio":True,"actualizado":data.get("actualizado")}
+              except Exception as e:
+                  print(f"{path}: {e}")
+                  return path, {"ok":False,"error":str(e),"copia_anterior":dest.exists()}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+              result=dict(pool.map(fetch,paths))
+          estado={"comprobado":now.isoformat(),"fuente":"Ministerio del Interior a través de Mapa Electoral (Nacho G. del Álamo)","origen":base,"archivos":result}
+          (root/"estado.json").write_text(json.dumps(estado,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+          print(json.dumps(estado,ensure_ascii=False,indent=2))
+          PY
+      - name: Publicar copia
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add datos/
+          if ! git diff --cached --quiet; then
+            git commit -m "Actualizar copia electoral"
+            git push
+          fi
