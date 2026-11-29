@@ -1,0 +1,52 @@
+{
+  "comprobado": "2026-11-29T15:42:14.823555+00:00",
+  "fuente": "Ministerio del Interior a través de Mapa Electoral (Nacho G. del Álamo)",
+  "origen": "https://generales-directo.nachotronic.workers.dev/",
+  "archivos": {
+    "secciones/15.json": {
+      "ok": true,
+      "cambio": true,
+      "actualizado": null
+    },
+    "provincia/15.json": {
+      "ok": false,
+      "error": "Fuente marca datos retenidos; no se republican",
+      "copia_anterior": false
+    },
+    "resultados.json": {
+      "ok": false,
+      "error": "Fuente marca datos retenidos; no se republican",
+      "copia_anterior": false
+    },
+    "secciones/27.json": {
+      "ok": true,
+      "cambio": true,
+      "actualizado": null
+    },
+    "provincia/27.json": {
+      "ok": false,
+      "error": "Fuente marca datos retenidos; no se republican",
+      "copia_anterior": false
+    },
+    "secciones/32.json": {
+      "ok": true,
+      "cambio": true,
+      "actualizado": null
+    },
+    "provincia/32.json": {
+      "ok": false,
+      "error": "Fuente marca datos retenidos; no se republican",
+      "copia_anterior": false
+    },
+    "secciones/36.json": {
+      "ok": true,
+      "cambio": true,
+      "actualizado": null
+    },
+    "provincia/36.json": {
+      "ok": false,
+      "error": "Fuente marca datos retenidos; no se republican",
+      "copia_anterior": false
+    }
+  }
+}
